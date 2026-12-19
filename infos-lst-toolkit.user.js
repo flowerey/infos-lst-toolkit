@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Info's LST Toolkit
-// @version      1.0.3
+// @version      1.0.4
 // @description  LST.gg toolbox: IMDb specs and ratings, streaming links, encode checks, release-term tooltips, list filters, upload and request helpers, seeding duties.
 // @author       Kat, lsr, dantayy, Audionut, daylight, MiM, infomaniac (merged & rewritten for LST.gg)
 // @license      MIT
@@ -1307,7 +1307,7 @@
     const general = readPairs(generalDl);
     const video = readPairs(videoDl);
     const container = general.Format || '';
-    const hdr = video['HDR format'] || 'SDR';
+    const hdr = video['HDR format'] || video.HDR || 'SDR';
     const formatLine = video.Format || '';
     const isAvc = /^(?:AVC|H\.264)/i.test(formatLine);
     const isHevc = /^(?:HEVC|H\.265)/i.test(formatLine);
@@ -1339,7 +1339,8 @@
       formatDd.textContent = formatDd.textContent.trim() + ' - ' + encType;
     }
 
-    // This is a legacy hardware playback guide. It is not an LST upload rule.
+    // Legacy H.264 Level 4.1 hardware-decoding profile (DXVA-era devices).
+    // It is not an LST upload rule.
     const dxva = [];
     if (!isAvc) dxva.push('This profile needs 8-bit AVC video.');
     else if (bits !== 8) dxva.push(bits == null ? 'MediaInfo does not list the bit depth.' : 'This profile needs 8-bit video.');
@@ -1361,8 +1362,10 @@
     const vbv = parseInt(spec.vbv_maxrate, 10);
     if (Number.isFinite(vbv) && vbv > 62500) dxva.push('VBV max rate is above 62500 kbps.');
 
-    const metaText = [titleText(), ...[...document.querySelectorAll('.torrent-meta__type, .torrent-badges__item')]
-      .map((node) => node.textContent || '')].join(' ');
+    const metaText = [titleText(),
+      document.querySelector('.torrent-header__title')?.textContent || '',
+      ...[...document.querySelectorAll('.torrent-meta__type, .torrent-badges__item')]
+        .map((node) => node.textContent || '')].join(' ');
     const isWebRip = /\bWEB[ ._-]?RIP\b/i.test(metaText);
     const isWebDl = /\bWEB[ ._-]?DL\b/i.test(metaText);
     const isRemux = /\bREMUX\b/i.test(metaText);
@@ -1407,16 +1410,22 @@
         lstIssues.push('Add encode settings to MediaInfo.');
       } else {
         const usesCrf = /\brc\s*=\s*crf\b/i.test(settingsText) || /\bcrf\s*=\s*[\d.]+/i.test(settingsText);
-        const usesTwoPass = /\brc\s*=\s*2[- ]?pass\b/i.test(settingsText) || /\bpasses?\s*=\s*2\b/i.test(settingsText);
+        const usesTwoPass = /\brc\s*=\s*2[- ]?pass\b/i.test(settingsText)
+          || /\bpass(?:es)?\s*=\s*2\b/i.test(settingsText)
+          || /\bstats-read\s*=\s*[1-9]\d*\b/i.test(settingsText);
         if (!usesCrf && !usesTwoPass) lstIssues.push('LST requires CRF or two-pass ABR.');
       }
 
       if (!hasSupportedCodec) {
         lstIssues.push('LST encodes must use x264, x265, or AV1 for anime.');
       } else {
-        const encodedBy = [titleText(), settingsText, video['Encoded library'] || '', video['Encoded library name'] || ''].join(' ');
-        const hasX264 = /\bx264\b/i.test(encodedBy);
-        const hasX265 = /\bx265\b/i.test(encodedBy);
+        const encodedBy = [titleText(),
+          document.querySelector('.torrent-header__title')?.textContent || '',
+          settingsText, video['Encoded library'] || '', video['Encoded library name'] || ''].join(' ');
+        // A dump can prove the encoder by itself: ctu/tu/rdoq params only exist
+        // in x265 dumps, analyse/cabac/trellis only in x264 dumps.
+        const hasX264 = /\bx264\b/i.test(encodedBy) || /(?:^|[\s/])(?:analyse|cabac|trellis|mbtree)=/.test(settingsText);
+        const hasX265 = /\bx265\b/i.test(encodedBy) || /(?:^|[\s/])(?:ctu|min-cu-size|max-tu-size|tu-intra-depth|tu-inter-depth|rdoq-level|limit-tu)=/.test(settingsText);
         const is720OrLower = width > 0 && height > 0 && width <= 1280 && height <= 720;
         const hasHdr = hdr && !/^(?:no|sdr)$/i.test(hdr);
 
@@ -1429,7 +1438,7 @@
           lstIssues.push('LST 2160p encodes must use x265, or AV1 for anime.');
         }
 
-        if (isAvc && !hasX264 && !is720OrLower && !(resolution === '1080p' && hasHdr)) {
+        if (isAvc && !hasX264 && !is720OrLower && !(resolution === '1080p' && hasHdr) && resolution !== '2160p') {
           lstNotes.push('Confirm the AVC video was encoded with x264.');
         }
         if (isHevc && !hasX265) {
@@ -1452,7 +1461,7 @@
       const dd = el('dd', { text: status, title: scope + (messages.length ? '\n' + messages.join('\n') : '') });
       generalDl.append(el('dt', { text: label }), dd);
     };
-    addCheck('Older device playback', dxva, [], 'This is a legacy Windows playback profile, not an LST rule.');
+    addCheck('Older device playback', dxva, [], 'Legacy H.264 Level 4.1 hardware-decoding profile (DXVA-era devices), not an LST rule.');
     if (isNonDisc) {
       addCheck('LST upload rules', lstIssues, lstNotes,
         'This checks only visible MediaInfo fields. It cannot check every LST rule.');
@@ -2877,19 +2886,19 @@
   // tooltip, so these are deliberately short.
   const GLOSSARY = {
     '2160p': '4K UHD, 3840x2160. It has four times as many pixels as 1080p and needs more space.',
-    '1440p': 'Quad HD, 2560x1440. Rare outside of upscales.',
+    '1440p': 'Quad HD, 2560x1440. Between 1080p and 2160p.',
     '1080p': 'Full HD, 1920x1080. The usual good-enough tier for most screens.',
     '720p': '1280x720. Small and quick to download; visible drop on a TV.',
     '480p': '720x480. SD. Worth it only when nothing higher exists.',
     '3D': 'Three-dimensional video. It needs a compatible screen or glasses.',
     'HEVC': 'H.265. It can keep similar picture quality at a lower bitrate than H.264. Device support varies.',
-    'x265': 'Software HEVC encoder. Some releases use 10-bit video to reduce colour banding.',
+    'x265': 'Software HEVC encoder. Often paired with 10-bit video for smoother gradients.',
     'AVC': 'H.264. Plays everywhere, larger files than HEVC at equal quality.',
     'x264': 'Software H.264 encoder. The compatible choice.',
     'AV1': 'Newer video codec. It can make smaller files at similar quality. Older devices may not play it.',
     'VP9': 'Video codec used by some web services. Device support varies.',
     'MPEG-2': 'Older video codec used on DVDs and TV broadcasts.',
-    '10-bit': 'Ten bits per colour channel instead of eight. Removes banding in gradients and dark scenes.',
+    '10-bit': 'Ten bits per colour channel instead of eight. Reduces banding in gradients and dark scenes.',
     'Hi10P': 'Ten-bit H.264. Anime groups used it against banding; needs a decoder that supports it.',
     'REMUX': 'Copies retail video and audio into a new container without re-encoding. Files are often large.',
     'Blu-ray': 'Source is a retail Blu-ray disc.',
@@ -2900,13 +2909,13 @@
     'DVDRip': 'Re-encoded from DVD. SD only.',
     'HDR': 'High dynamic range. It can show a wider range of light levels than SDR.',
     'HDR10': 'Static HDR metadata, 10-bit. Needs an HDR display to look correct.',
-    'HDR10+': 'HDR10 with per-scene dynamic metadata.',
+    'HDR10+': 'HDR10 with dynamic metadata that is adjusted per frame.',
     'Dolby Vision': 'HDR with dynamic metadata. Device support varies.',
     'DV': 'Dolby Vision.',
     'SDR': 'Standard dynamic range. It has no HDR metadata; bit depth can vary.',
     'Atmos': 'Dolby object audio. Height channels need an Atmos setup; otherwise it plays as TrueHD or DD+.',
     'TrueHD': 'Lossless Dolby audio. It can take a lot of space.',
-    'DTS-HD': 'DTS high-resolution audio; the MA suffix means lossless.',
+    'DTS-HD': 'DTS high-resolution audio. MA is lossless; HRA is high-resolution lossy.',
     'DTS-X': 'DTS object audio, the rival to Atmos.',
     'DTS': 'Older lossy DTS surround.',
     'EAC3': 'Dolby Digital Plus. Lossy, common on streaming.',
@@ -2921,7 +2930,7 @@
     'Opus': 'Modern lossy codec, good at low bitrates. Some players dislike it in MKV.',
     'AAC': 'Lossy audio, the usual pick for stereo and small encodes.',
     'PCM': 'Uncompressed audio. Very large.',
-    'Dual Audio': 'Two audio tracks, usually Japanese and English.',
+    'Dual Audio': 'Two audio tracks, usually in two different languages.',
     'Multi': 'More than two audio languages.',
     'GER': 'German-language audio or subtitles.',
     'Softsub': 'Subtitles are separate tracks you can switch off. Styling comes from the release group.',
@@ -2932,9 +2941,9 @@
     'Batch': 'A whole season or series in one torrent instead of per episode.',
     'Complete': 'All episodes are included.',
     'OST': 'Original soundtrack release.',
-    'Raw': 'No subtitles and untouched audio.',
+    'Raw': 'Original audio with no subtitles (an anime convention).',
     'MKV': 'Matroska container: any number of audio, subtitle and chapter tracks.',
-    'MP4': 'Simple container with wide device support, but fewer audio and subtitle tracks.',
+    'MP4': 'Simple container with wide device support, but limited subtitle and codec options.',
     '4K': 'Another name for 2160p.',
     'UHD': 'Ultra HD, usually 2160p. A UHD Blu-ray is the 4K disc.',
     'HLG': 'Hybrid Log-Gamma. HDR for live broadcasts; players handle it like HDR10.',
@@ -2963,12 +2972,12 @@
     'PCOK': 'Source is a Peacock stream.',
     '1080i': 'Interlaced Full HD, 1920x1080. Common on TV broadcasts; motion can look softer than 1080p.',
     '576p': 'PAL DVD resolution, 720x576. SD.',
-    'XviD': 'Older MPEG-4 codec, common in DVD rips. Plays anywhere, but low quality by today standards.',
+    'XviD': 'Older MPEG-4 Part 2 codec, common in AVI DVD rips.',
     'DivX': 'Older MPEG-4 codec, a sibling of XviD. Used for SD rips and old players.',
-    'VVC': 'H.266, the newest standard after HEVC. About 30% smaller again, but very few players support it.',
+    'VVC': 'H.266, the newest standard after HEVC. Usually smaller files than HEVC at similar quality, but very few players support it.',
     'BRRip': 'Re-encoded from a Blu-ray source at lower quality and small size.',
     'HDRip': 'A rip from a streaming or web file, then re-encoded. Usually worse than a WEB-DL.',
-    'PDTV': 'Capture from digital TV without a re-encode. Usually SD.',
+    'PDTV': 'Recorded from digital TV and encoded, usually SD.',
     'SDTV': 'Capture from a standard-definition TV broadcast.',
     '5.1': 'Surround layout: five speakers plus a subwoofer.',
     '7.1': 'Surround layout: seven speakers plus a subwoofer.',
@@ -2977,9 +2986,9 @@
     'VobSub': 'DVD bitmap subtitles in a separate .sub and .idx pair. Players cannot restyle them.',
     'SSA': 'Older name for ASS subtitles. Same styling, fewer features.',
     'Fansub': 'Subtitles translated by fans, not by the studio. Quality varies by group.',
-    'Dubbed': 'Audio replaced by another language, usually English.',
+    'Dubbed': 'Audio replaced by another language.',
     'Subbed': 'Original audio with subtitles.',
-    'iTunes': 'Source is an iTunes store download. Often the best quality for older titles.',
+    'iTunes': 'Source is an Apple iTunes Store download.',
     'PMTP': 'Source is a Paramount+ stream.',
     'Extended': 'A longer cut with scenes added back.',
     'Unrated': 'A cut without the rating board edits. Often more violence or nudity.',

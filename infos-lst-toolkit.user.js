@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Info's LST Toolkit
-// @version      1.0.1
+// @version      1.0.2
 // @description  LST.gg toolbox: IMDb specs and ratings, streaming links, encode checks, release-term tooltips, list filters, upload and request helpers, seeding duties.
 // @author       Kat, lsr, dantayy, Audionut, daylight, MiM, infomaniac (merged & rewritten for LST.gg)
 // @license      MIT
@@ -3046,44 +3046,18 @@
   }
 
   const GLOSS_TARGETS = '.torrent-badges__item, .torrent-search-row__name, .torrent-meta__title';
-  // User names, chat lines and form fields are not release names. A user called
-  // "mkv" must not get the MKV tooltip, so links to user pages, known user-name
-  // spots and headings on a profile page are skipped. Forum pages are skipped
-  // entirely: terms there are discussion prose, not release names.
+  // Only the release-name spots above qualify. User names, chat lines and form
+  // fields are not release names, so a user called "mkv" must not get the MKV
+  // tooltip. Forum pages are also skipped entirely.
   const GLOSS_SKIP = 'a[href*="/users/"], a[href*="/profile"], .user-tag, .user__username, .user__name, .username, .author, .chatV2__message, input, textarea, select, [contenteditable="true"]';
-  const GLOSS_BLOCK = new Set(['P', 'DIV', 'LI', 'TD', 'TH', 'SPAN', 'A', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'LABEL', 'BUTTON', 'DT', 'DD', 'BLOCKQUOTE', 'FIGCAPTION', 'CODE', 'TIME', 'MARK', 'CITE', 'Q', 'ABBR']);
-  const GLOSS_NESTED = 'div, p, li, td, th, h1, h2, h3, h4, h5, h6, table, ul, ol';
-
-  function isProfilePage() {
-    return /^\/(users?|profile)(\/|$)/.test(location.pathname);
-  }
 
   function glossTarget(start) {
     if (!(start instanceof Element)) return null;
     if (isForumPage()) return null;
     if (start.closest(`.${NS}-gloss`)) return null;
 
-    // Known release-name spots win, even when the name is long.
     const known = start.closest(GLOSS_TARGETS);
     if (known) return known.closest(GLOSS_SKIP) ? null : known;
-
-    if (start.closest(GLOSS_SKIP)) return null;
-    // Everywhere else on the site: use the smallest text block around the
-    // cursor that holds a term. Climb a few levels, so a plain text node still
-    // reaches its box.
-    let node = start;
-    for (let depth = 0; node && node !== document.body && depth < 5; depth++, node = node.parentElement) {
-      if (node.closest(GLOSS_SKIP)) return null;
-      const tag = node.tagName;
-      if (!GLOSS_BLOCK.has(tag)) continue;
-      // Never grab a container that holds other blocks (cards, posts, tables).
-      if (node.querySelector(GLOSS_NESTED)) return null;
-      // A heading on a profile page is the user name, not a release name.
-      if (/^H[1-6]$/.test(tag) && isProfilePage()) return null;
-      const text = (node.textContent || '').trim();
-      if (!text || text.length > 300) return null;
-      if (glossaryMatches(text).length) return node;
-    }
     return null;
   }
 

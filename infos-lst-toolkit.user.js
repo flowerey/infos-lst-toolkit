@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Info's LST Toolkit
-// @version      1.0.4
+// @version      1.0.5
 // @description  LST.gg toolbox: IMDb specs and ratings, streaming links, encode checks, release-term tooltips, list filters, upload and request helpers, seeding duties.
 // @author       Kat, lsr, dantayy, Audionut, daylight, MiM, infomaniac (merged & rewritten for LST.gg)
 // @license      MIT
@@ -17,6 +17,8 @@
 // @grant        GM_listValues
 // @grant        GM_addStyle
 // @grant        GM_registerMenuCommand
+// @connect      lst.gg
+// @connect      www.lst.gg
 // @connect      caching.graphql.imdb.com
 // @connect      letterboxd.com
 // @connect      www.omdbapi.com
@@ -2552,10 +2554,15 @@
    * Seeding duty tracker
    * ------------------------------------------------------------------ */
 
-  // Rows with the site's "seeding" badge are remembered with the day they were
-  // first seen. The list sorts by the end of the 21-day seeding window.
+  // Correct source: the user's own history page (/users/<name>/torrents),
+  // which lists each peer's Started/Completed times, downloaded size and
+  // accumulated seedtime. LST rule (Rules page): seed at least 3 days once
+  // more than 10% is downloaded, seedtime starts at 100%, and the required
+  // seedtime must be completed within 21 days after downloading. Rows with
+  // the site's "seeding" badge are still remembered as a fallback.
   const DUTY_KEY = `${NS}:seed-duties`;
   const DUTY_DAYS = 21;
+  const DUTY_NEED_SEC = 3 * 86400;
   const DAY_MS = 86400000;
 
   const dutyLoad = () => {
@@ -2596,6 +2603,109 @@
     if (changed || kept.length !== list.length) dutySave(kept);
   }
 
+  const dutyParseDuration = (text) => {
+    let sec = 0;
+    let seen = false;
+    for (const m of String(text || '').matchAll(/([\d.]+)\s*([wdhms])/gi)) {
+      seen = true;
+      sec += parseFloat(m[1]) * { w: 604800, d: 86400, h: 3600, m: 60, s: 1 }[m[2].toLowerCase()];
+    }
+    return seen ? Math.round(sec) : null;
+  };
+
+  const dutyParseSize = (text) => {
+    const m = String(text || '').replace(/\s+/g, ' ').match(/([\d.,]+)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)\b/i);
+    if (!m) return null;
+    let num = m[1].replace(/\s/g, '');
+    if ((num.match(/,/g) || []).length === 1 && !num.includes('.')) num = num.replace(',', '.');
+    const value = parseFloat(num.replace(/,/g, ''));
+    if (!Number.isFinite(value)) return null;
+    const unit = m[2].toLowerCase();
+    const mult = { tib: 1024 ** 4, gib: 1024 ** 3, mib: 1024 ** 2, kib: 1024, tb: 1000 ** 4, gb: 1000 ** 3, mb: 1000 ** 2, kb: 1000, b: 1 }[unit];
+    return mult == null ? null : value * mult;
+  };
+
+  function dutyUsername() {
+    const link = document.querySelector('a.top-nav__username[href*="/users/"]')
+      || document.querySelector('header a[href*="/users/"]');
+    const seg = link?.href.match(/\/users\/([^/?#]+)/)?.[1];
+    return seg ? decodeURIComponent(seg) : null;
+  }
+
+  function dutyParseHistory(doc) {
+    const now = Date.now();
+    const out = [];
+    for (const row of doc.querySelectorAll('table.data-table tbody tr')) {
+      const a = row.querySelector('a.user-torrents__name');
+      const id = a?.href.match(/\/torrents\/(\d+)/)?.[1];
+      if (!id) continue;
+      const timeOf = (sel) => {
+        const raw = row.querySelector(`${sel} time`)?.getAttribute('datetime') || '';
+        const t = Date.parse(raw.replace(' ', 'T'));
+        return Number.isFinite(t) ? t : null;
+      };
+      const created = timeOf('.user-torrents__created-at');
+      const completed = timeOf('.user-torrents__completed-at');
+      const first = completed || created;
+      if (!first) continue;
+      const seedtimeSec = dutyParseDuration(row.querySelector('.user-torrents__seedtime')?.textContent);
+      const sizeBytes = dutyParseSize(row.querySelector('.user-torrents__size')?.textContent);
+      const downBytes = dutyParseSize(row.querySelector('.user-torrents__download span[title="user.actual-download"]')?.textContent);
+      const pct = sizeBytes > 0 && Number.isFinite(downBytes) ? (downBytes / sizeBytes) * 100 : null;
+      out.push({
+        id, name: (a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 140),
+        url: `/torrents/${id}`, first, created: created || undefined,
+        completed: completed || undefined, seedtimeSec: seedtimeSec ?? undefined,
+        downloadedPct: pct == null ? undefined : Math.round(pct * 10) / 10, fetchedAt: now
+      });
+    }
+    return out;
+  }
+
+  // Fetch the logged-in user's history page(s) once per page load and merge:
+  // parsed peers supersede badge-seen entries for the same torrent, and only
+  // still-owed duties (downloaded >10% or completed, seedtime < 3 days,
+  // window started within the last 45 days) are kept from the fetch.
+  async function dutyFetch() {
+    if (dutyFetch.done) return;
+    const me = dutyUsername();
+    if (!me) return;
+    dutyFetch.done = true;
+    const byId = new Map();
+    const seenIds = new Set();
+    const visited = new Set();
+    let url = `${location.origin}/users/${encodeURIComponent(me)}/torrents`;
+    try {
+      for (let page = 0; page < 10 && url && !visited.has(url); page += 1) {
+        visited.add(url);
+        const res = await gmRequest({ url, timeout: 15000 });
+        if (!res || (res.status && res.status !== 200)) return;
+        const doc = new DOMParser().parseFromString(res.responseText || '', 'text/html');
+        const parsed = dutyParseHistory(doc);
+        if (!parsed.length && page === 0) return;
+        for (const rec of parsed) {
+          seenIds.add(rec.id);
+          if (!byId.has(rec.id)) byId.set(rec.id, rec);
+        }
+        const next = [...doc.querySelectorAll('a[href*="page="]')]
+          .map((a) => new URL(a.getAttribute('href'), url).href)
+          .find((href) => !visited.has(href));
+        url = next || null;
+      }
+    } catch (e) {
+      warn('seeding duty fetch failed', e?.message || e);
+      return;
+    }
+    const now = Date.now();
+    const owed = [...byId.values()].filter((d) =>
+      (d.completed || (d.downloadedPct ?? -1) > 10)
+      && !(Number.isFinite(d.seedtimeSec) && d.seedtimeSec >= DUTY_NEED_SEC)
+      && now - d.first < 45 * DAY_MS);
+    const kept = dutyLoad().filter((d) => !seenIds.has(d.id));
+    dutySave([...owed, ...kept]);
+    dutyUpdateButton();
+  }
+
   function dutyRender(panel) {
     const now = Date.now();
     const list = dutyLoad()
@@ -2605,17 +2715,20 @@
     panel.append(el('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;' },
       el('h4', { text: 'Seeding duties (' + list.length + ')' }),
       el('button', { type: 'button', text: '\u00D7', 'aria-label': 'Close', onclick: () => { panel.style.display = 'none'; } })));
-    panel.append(el('div', { class: NS + '-muted', text: 'LST requires 3 days of seeding if you download more than 10%. Finish within 21 days after the download completes. Completed requests need 10 days of seeding. This list does not track requests. The timer starts when the script first sees a seeding badge. The real deadline may be earlier. The list keeps each row for 24 extra days.' }));
+    panel.append(el('div', { class: NS + '-muted', text: 'Fetched from your LST history. LST requires 3 days of seeding once you have downloaded more than 10%; seedtime starts at 100% and must be completed within 21 days after downloading. Completed requests need 10 days of seeding; this list does not track requests. Entries without history data are fallback records from seeding badges seen on torrent lists.' }));
     if (!list.length) {
-      panel.append(el('div', { class: NS + '-muted', text: 'No seeded torrents yet. Open a torrent list while a torrent is seeding.' }));
+      panel.append(el('div', { class: NS + '-muted', text: 'No outstanding seeding duties found in your LST history.' }));
       return;
     }
     for (const duty of list) {
       const item = el('div', { class: NS + '-duty' + (duty.left <= 3 ? ' ' + NS + '-duty--soon' : '') });
-      const info = el('small', {
-        text: (duty.left > 0 ? 'Est. ' + duty.left + ' days from first seen' : 'Estimated window passed')
-          + ' \u00B7 seen since ' + new Date(duty.first).toLocaleDateString()
-      });
+      const infoText = Number.isFinite(duty.seedtimeSec)
+        ? `Seedtime ${Math.round(duty.seedtimeSec / 3600)}h of ${DUTY_NEED_SEC / 3600}h needed \u00B7 `
+          + (duty.left > 0 ? 'window ends in ' + duty.left + 'd' : 'window ended')
+          + ` \u00B7 from ${new Date(duty.first).toLocaleDateString()}`
+        : (duty.left > 0 ? 'Est. ' + duty.left + ' days from first seen' : 'Estimated window passed')
+          + ' \u00B7 seen since ' + new Date(duty.first).toLocaleDateString();
+      const info = el('small', { text: infoText });
       const remove = el('button', { type: 'button', text: '\u2715', title: 'Remove from this list' });
       remove.addEventListener('click', () => {
         dutySave(dutyLoad().filter((d) => d.id !== duty.id));
@@ -2640,10 +2753,9 @@
   }
 
   function mountSeedDuties() {
-    if (!settings.seedDuties) return;
+    if (!settings.seedDuties || !document.body) return;
     dutyRecord();
-    const list = dutyLoad();
-    if (!list.length || !document.body) return;
+    dutyFetch();
 
     let panel = document.getElementById(`${NS}-duties`);
     if (!panel) {
@@ -3148,7 +3260,7 @@
       description: 'Track seeding and tidy page tools.',
       items: [
         ['seedtime', 'Seeding time icon', 'Shows the LST seeding rule.'],
-        ['seedDuties', 'Seeding duty list', 'Tracks an estimated seed window.'],
+        ['seedDuties', 'Seeding duty list', 'Fetches duties from your LST history.'],
         ['botHider', 'Hide bot chat messages', 'Uses the names in your settings below.'],
         ['forumBookmarks', 'Forum post bookmarks', 'Saves links to useful forum posts.']
       ]

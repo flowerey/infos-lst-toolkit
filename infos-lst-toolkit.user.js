@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Info's LST Toolkit
-// @version      1.0.2
+// @version      1.0.3
 // @description  LST.gg toolbox: IMDb specs and ratings, streaming links, encode checks, release-term tooltips, list filters, upload and request helpers, seeding duties.
 // @author       Kat, lsr, dantayy, Audionut, daylight, MiM, infomaniac (merged & rewritten for LST.gg)
 // @license      MIT
@@ -3045,7 +3045,7 @@
     glossTip.style.top = `${top}px`;
   }
 
-  const GLOSS_TARGETS = '.torrent-badges__item, .torrent-search-row__name, .torrent-meta__title';
+  const GLOSS_TARGETS = '.torrent-badges__item, .torrent-search-row__name, .torrent-meta__title, .torrent-header__title, .similar-torrent-row__name, a.request-table__link, .request-summary__title, .user-uploads__name, .user-torrents__name, .user-bookmarks__name';
   // Only the release-name spots above qualify. User names, chat lines and form
   // fields are not release names, so a user called "mkv" must not get the MKV
   // tooltip. Forum pages are also skipped entirely.

@@ -7,6 +7,8 @@
 // @match        *://lst.gg/*
 // @match        *://www.lst.gg/*
 // @icon         https://lst.gg/favicon.ico
+// @downloadURL  https://raw.githubusercontent.com/flowerey/infos-lst-toolkit/main/LST-Toolkit.user.js
+// @updateURL    https://raw.githubusercontent.com/flowerey/infos-lst-toolkit/main/LST-Toolkit.user.js
 // @grant        GM.xmlHttpRequest
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue

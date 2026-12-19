@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Info's LST Toolkit
-// @version      1.0.0
+// @version      1.0.1
 // @description  LST.gg toolbox: IMDb specs and ratings, streaming links, encode checks, release-term tooltips, list filters, upload and request helpers, seeding duties.
 // @author       Kat, lsr, dantayy, Audionut, daylight, MiM, infomaniac (merged & rewritten for LST.gg)
 // @license      MIT
@@ -3048,7 +3048,8 @@
   const GLOSS_TARGETS = '.torrent-badges__item, .torrent-search-row__name, .torrent-meta__title';
   // User names, chat lines and form fields are not release names. A user called
   // "mkv" must not get the MKV tooltip, so links to user pages, known user-name
-  // spots and headings on a profile page are skipped.
+  // spots and headings on a profile page are skipped. Forum pages are skipped
+  // entirely: terms there are discussion prose, not release names.
   const GLOSS_SKIP = 'a[href*="/users/"], a[href*="/profile"], .user-tag, .user__username, .user__name, .username, .author, .chatV2__message, input, textarea, select, [contenteditable="true"]';
   const GLOSS_BLOCK = new Set(['P', 'DIV', 'LI', 'TD', 'TH', 'SPAN', 'A', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'STRONG', 'EM', 'B', 'I', 'SMALL', 'LABEL', 'BUTTON', 'DT', 'DD', 'BLOCKQUOTE', 'FIGCAPTION', 'CODE', 'TIME', 'MARK', 'CITE', 'Q', 'ABBR']);
   const GLOSS_NESTED = 'div, p, li, td, th, h1, h2, h3, h4, h5, h6, table, ul, ol';
@@ -3059,6 +3060,7 @@
 
   function glossTarget(start) {
     if (!(start instanceof Element)) return null;
+    if (isForumPage()) return null;
     if (start.closest(`.${NS}-gloss`)) return null;
 
     // Known release-name spots win, even when the name is long.
